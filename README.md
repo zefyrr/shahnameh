@@ -9,7 +9,8 @@ circles them from back to front.
 | ![Reference photo](assets/image.png) | ![Render from Camera_PhotoMatch](renders/preview_photo_match.png) |
 
 The orange block figure is a placeholder at real horse-and-rider size. It shows in
-these previews but is excluded from renders in the saved file.
+these previews but is excluded from renders in the saved file. These two images are
+plain renders; the painterly versions are further down.
 
 ## Files
 
@@ -18,7 +19,7 @@ these previews but is excluded from renders in the saved file.
 | `shahnameh_landscape.blend` | The scene. Needs Blender 5.3 or newer. |
 | `scripts/build_landscape.py` | Generates the whole scene from scratch. |
 | `assets/image.png` | The reference photo. |
-| `renders/` | Preview stills. |
+| `renders/` | Preview stills. The `painterly_*.png` files went through the Kuwahara filter; the rest are plain. |
 
 ## Adding your horse and rider
 
@@ -60,6 +61,23 @@ locked to the horse wherever the anchor goes. To adjust it:
 The half-turn ends at frame 200 on purpose. A side pass later in the ride would take
 the camera through the large foreground oak.
 
+## Painterly look
+
+![Painterly render from Camera_PhotoMatch](renders/painterly_photo_match.png)
+
+![Painterly render from Camera_Orbit, frame 100](renders/painterly_orbit_100.png)
+
+The scene's compositor passes every render through a Kuwahara node set to
+Anisotropic, which flattens detail into brush-like dabs that follow the edges in the
+image. It is switched on in the saved file, so renders come out painterly by default.
+
+- For a plain render, mute the `Painterly_Kuwahara` node in the compositor, or turn
+  off Compositing under Output Properties > Post Processing.
+- `Size` on the node sets the brush width in pixels (7 at full resolution). It does
+  not scale with the render size, so lower it when rendering smaller.
+- The filter runs on each frame separately. The stills hold up well, but the dabs may
+  shimmer in an animation; that has not been tested.
+
 ## Rebuilding the scene
 
 The script overwrites `shahnameh_landscape.blend`, so anything added by hand in
@@ -70,16 +88,17 @@ editing.
 With Blender installed:
 
 ```sh
-blender -b -P scripts/build_landscape.py -- --preview
+blender -b -P scripts/build_landscape.py -- --preview --painterly
 ```
 
 Or with Blender's Python module (`pip install bpy numpy`):
 
 ```sh
-python scripts/build_landscape.py --preview
+python scripts/build_landscape.py --preview --painterly
 ```
 
-`--preview` also renders the stills in `renders/`; leave it off for a faster build.
+`--preview` renders the plain stills in `renders/` and `--painterly` renders the two
+`painterly_*.png` stills; leave both off for a faster build.
 The build prints a check of the orbit: whether anything blocks the rider from view
 and whether the camera comes close to an obstacle or the ground.
 

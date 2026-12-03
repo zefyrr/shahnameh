@@ -1,11 +1,12 @@
 """Build the Zagros mountainside scene from assets/image.png.
 
 Run with Blender's Python module or Blender itself:
-    python scripts/build_landscape.py [--preview]
-    blender -b -P scripts/build_landscape.py -- [--preview]
+    python scripts/build_landscape.py [--preview] [--painterly]
+    blender -b -P scripts/build_landscape.py -- [--preview] [--painterly]
 
 Writes shahnameh_landscape.blend in the project root. --preview also renders
-two stills into renders/.
+plain stills into renders/; --painterly renders stills through the Kuwahara
+compositor setup into renders/painterly_*.png.
 
 Layout (metres, Z up): the photo camera sits near the origin looking along +Y.
 A cleared trail runs left-to-right in front of it; HorseRider_Anchor follows
@@ -25,6 +26,8 @@ BLEND_PATH = os.path.join(ROOT, "shahnameh_landscape.blend")
 IMAGE_PATH = os.path.join(ROOT, "assets", "image.png")
 RENDER_DIR = os.path.join(ROOT, "renders")
 PREVIEW = "--preview" in sys.argv
+PAINTERLY = "--painterly" in sys.argv
+KUWAHARA_SIZE = 7.0      # brush size in pixels at full resolution
 
 RNG = np.random.default_rng(7)
 FPS = 24
@@ -842,6 +845,28 @@ def check_camera_path(scene, cam_ob, target, hidden):
           f"obstacle within 0.8 m at {tight or 'no frames'}; under 0.9 m above ground at {low or 'no frames'}")
 
 
+def build_painterly_compositor(scene):
+    """Render Layers -> anisotropic Kuwahara -> output. Mute the node for a plain render."""
+    ng = bpy.data.node_groups.new("Painterly", "CompositorNodeTree")
+    ng.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+    layers = ng.nodes.new("CompositorNodeRLayers")
+    layers.location = (-300, 0)
+    kuw = ng.nodes.new("CompositorNodeKuwahara")
+    kuw.name = kuw.label = "Painterly_Kuwahara"
+    kuw.inputs["Type"].default_value = "Anisotropic"   # strokes follow the image's edges
+    kuw.inputs["Size"].default_value = KUWAHARA_SIZE
+    kuw.inputs["Uniformity"].default_value = 4
+    kuw.inputs["Sharpness"].default_value = 0.7
+    kuw.inputs["Eccentricity"].default_value = 1.2
+    out = ng.nodes.new("NodeGroupOutput")
+    out.location = (300, 0)
+    ng.links.new(layers.outputs["Image"], kuw.inputs["Image"])
+    ng.links.new(kuw.outputs["Image"], out.inputs[0])
+    scene.compositing_node_group = ng
+    scene.render.use_compositing = True
+    return kuw
+
+
 def build_world_and_sun(col):
     scene = bpy.context.scene
     world = bpy.data.worlds.new("HazySky")
@@ -960,6 +985,8 @@ def main():
     orbit_ob = build_orbit_camera(c_cam, anchor, target)
     scene.camera = orbit_ob   # Camera_PhotoMatch and Camera_Follow remain in the Cameras collection
 
+    kuwahara = build_painterly_compositor(scene)
+
     scene.render.engine = "CYCLES"
     scene.cycles.samples = 96
     scene.cycles.use_denoising = True
@@ -982,21 +1009,33 @@ def main():
 
     check_camera_path(scene, orbit_ob, target, [proxy])
 
-    if PREVIEW:
+    def render_stills(shots):
         os.makedirs(RENDER_DIR, exist_ok=True)
         scene.cycles.samples = 40
-        shots = [("preview_photo_match", cam_ob, int(FRAME_END * 0.5), 60),
-                 ("preview_follow", follow_ob, int(FRAME_END * 0.3), 60)]
-        shots += [(f"orbit_{f:03d}", orbit_ob, f, 45) for f in (1, 60, 100, 140, 200, 480)]
         for name, cam_obj, frame, percent in shots:
             scene.camera = cam_obj
             scene.frame_set(frame)
             scene.render.resolution_percentage = percent
+            # the filter size is in pixels, so scale it with the render size
+            kuwahara.inputs["Size"].default_value = KUWAHARA_SIZE * percent / 100
             scene.render.filepath = os.path.join(RENDER_DIR, name + ".png")
             bpy.ops.render.render(write_still=True)
         scene.render.resolution_percentage = 100
         scene.cycles.samples = 96
         scene.camera = orbit_ob
+        kuwahara.inputs["Size"].default_value = KUWAHARA_SIZE
+
+    if PAINTERLY:
+        kuwahara.mute = False
+        render_stills([("painterly_photo_match", cam_ob, int(FRAME_END * 0.5), 100),
+                       ("painterly_orbit_100", orbit_ob, 100, 100)])
+    if PREVIEW:
+        kuwahara.mute = True
+        shots = [("preview_photo_match", cam_ob, int(FRAME_END * 0.5), 60),
+                 ("preview_follow", follow_ob, int(FRAME_END * 0.3), 60)]
+        shots += [(f"orbit_{f:03d}", orbit_ob, f, 45) for f in (1, 60, 100, 140, 200, 480)]
+        render_stills(shots)
+        kuwahara.mute = False
 
     proxy.hide_render = True
     scene.frame_set(1)
