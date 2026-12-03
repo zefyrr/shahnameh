@@ -1,0 +1,95 @@
+# Shahnameh — Zagros mountainside scene
+
+A Blender scene built from a reference photo of an oak-covered mountainside, with a
+cleared trail, a rig point for an animated horse and rider, and a camera move that
+circles them from back to front.
+
+| Reference photo | Scene, from the matching camera |
+| --- | --- |
+| ![Reference photo](assets/image.png) | ![Render from Camera_PhotoMatch](renders/preview_photo_match.png) |
+
+The orange block figure is a placeholder at real horse-and-rider size. It shows in
+these previews but is excluded from renders in the saved file.
+
+## Files
+
+| Path | What it is |
+| --- | --- |
+| `shahnameh_landscape.blend` | The scene. Needs Blender 5.3 or newer. |
+| `scripts/build_landscape.py` | Generates the whole scene from scratch. |
+| `assets/image.png` | The reference photo. |
+| `renders/` | Preview stills. |
+
+## Adding your horse and rider
+
+1. Import the animated horse and rider and place it at the world origin, facing −Y.
+2. Parent it to `HorseRider_Anchor`.
+3. Hide or delete `HorseRider_PLACEHOLDER`.
+
+The anchor travels along `RiderPath`, a 90 m curve that sits on the trail, over frames
+1–480 at 24 fps. That is about 4.5 m/s, a trot. To change the speed, move the two
+keyframes on the anchor's Follow Path constraint (`Offset Factor`), or change the
+scene's end frame and the last keyframe together.
+
+The trail is about 4.6 m wide and is kept free of rocks, trees and grass.
+
+## Cameras
+
+All three are in the `Cameras` collection. `Camera_Orbit` is the active one.
+
+| Camera | What it does |
+| --- | --- |
+| `Camera_Orbit` | Starts behind the rider, swings round the uphill side and arrives in front. |
+| `Camera_PhotoMatch` | Fixed, at the photo's viewpoint (35 mm). The photo is attached as a background image; switch it on in the camera's properties to compare. |
+| `Camera_Follow` | Fixed position on the hillside, turning to keep the rider in frame. |
+
+### The orbit
+
+![Six frames along the orbit](renders/orbit_contact_sheet.png)
+
+- Frames 1–200: a half-turn from directly behind to directly in front, passing the
+  rider's right side so the gorge and the far peak sit behind them in the side view.
+- Frames 200–480: the camera leads from the front and eases in from 6.5 m to 5.8 m.
+
+The move is driven by `Orbit_Pivot`, an empty parented to the anchor, so it stays
+locked to the horse wherever the anchor goes. To adjust it:
+
+- Timing or direction: the Z-rotation keyframes on `Orbit_Pivot` (0° is behind, 180° is in front).
+- Distance and height: the location keyframes on `Camera_Orbit` (Y is distance, Z is height).
+
+The half-turn ends at frame 200 on purpose. A side pass later in the ride would take
+the camera through the large foreground oak.
+
+## Rebuilding the scene
+
+The script overwrites `shahnameh_landscape.blend`, so anything added by hand in
+Blender, including an imported horse, is lost on a rebuild. Keep such work in a
+separate file that links or appends this one, or stop rebuilding once you start
+editing.
+
+With Blender installed:
+
+```sh
+blender -b -P scripts/build_landscape.py -- --preview
+```
+
+Or with Blender's Python module (`pip install bpy numpy`):
+
+```sh
+python scripts/build_landscape.py --preview
+```
+
+`--preview` also renders the stills in `renders/`; leave it off for a faster build.
+The build prints a check of the orbit: whether anything blocks the rider from view
+and whether the camera comes close to an obstacle or the ground.
+
+Layout is in metres with Z up. The photo camera sits near the origin looking along
++Y, and the trail runs left to right in front of it.
+
+## Limits
+
+- The look is stylised and procedural. There are no image textures, and the ground
+  and cliffs are plain up close.
+- The render engine is set to Cycles. EEVEE has not been tested.
+- The scene has only been checked through headless renders, not opened in the
+  Blender interface.
