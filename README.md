@@ -16,7 +16,7 @@ plain renders; the painterly versions are further down.
 
 | Path | What it is |
 | --- | --- |
-| `shahnameh_landscape.blend` | The scene. Needs Blender 5.3 or newer. |
+| `shahnameh_landscape.blend` | The scene. Needs Blender 5.3 or newer. Not stored in git: generate it with the script (see Building the scene). |
 | `scripts/build_landscape.py` | Generates the whole scene from scratch. |
 | `assets/image.png` | The reference photo. |
 | `renders/` | Preview stills. The `painterly_*.png` files went through the Kuwahara filter; the rest are plain. |
@@ -78,7 +78,10 @@ image. It is switched on in the saved file, so renders come out painterly by def
 - The filter runs on each frame separately. The stills hold up well, but the dabs may
   shimmer in an animation; that has not been tested.
 
-## Rebuilding the scene
+## Building the scene
+
+The `.blend` is not in the repository (it is about 69 MB). Run the script to create
+it; the build is seeded, so it produces the same scene each time.
 
 The script overwrites `shahnameh_landscape.blend`, so anything added by hand in
 Blender, including an imported horse, is lost on a rebuild. Keep such work in a
