@@ -80,30 +80,42 @@ image. It is switched on in the saved file, so renders come out painterly by def
 
 ## Building the scene
 
-The `.blend` is not in the repository (it is about 69 MB). Run the script to create
-it; the build is seeded, so it produces the same scene each time.
+The `.blend` is not in the repository (it is about 69 MB), so after cloning you need
+to generate it. The build is seeded and produces the same scene each time.
 
-The script overwrites `shahnameh_landscape.blend`, so anything added by hand in
-Blender, including an imported horse, is lost on a rebuild. Keep such work in a
-separate file that links or appends this one, or stop rebuilding once you start
-editing.
-
-With Blender installed:
+With Blender 5.3 or newer installed:
 
 ```sh
-blender -b -P scripts/build_landscape.py -- --preview --painterly
+blender -b -P scripts/build_landscape.py
 ```
 
-Or with Blender's Python module (`pip install bpy numpy`):
+Without Blender, using its Python module (`bpy` 5.3 was installed under Python 3.13
+for this project):
 
 ```sh
-python scripts/build_landscape.py --preview --painterly
+python -m venv .venv
+.venv/bin/pip install bpy numpy
+.venv/bin/python scripts/build_landscape.py
 ```
 
-`--preview` renders the plain stills in `renders/` and `--painterly` renders the two
-`painterly_*.png` stills; leave both off for a faster build.
-The build prints a check of the orbit: whether anything blocks the rider from view
-and whether the camera comes close to an obstacle or the ground.
+Either way the result is `shahnameh_landscape.blend` in the project root. The build
+also prints a check of the orbit: whether anything blocks the rider from view and
+whether the camera comes close to an obstacle or the ground.
+
+To re-render the stills in `renders/` as well, add flags. They add several minutes.
+
+| Flag | Renders |
+| --- | --- |
+| `--preview` | The plain stills: `preview_*.png` and `orbit_*.png`. |
+| `--painterly` | The two `painterly_*.png` stills. |
+
+With Blender, put the flags after a `--`, for example
+`blender -b -P scripts/build_landscape.py -- --preview --painterly`.
+`orbit_contact_sheet.png` was assembled separately and is not produced by the script.
+
+The script overwrites `shahnameh_landscape.blend`, and git has no copy of it. Anything
+added by hand in Blender, including an imported horse, is lost on a rebuild. Once you
+start editing, save your work under a different file name or stop rebuilding.
 
 Layout is in metres with Z up. The photo camera sits near the origin looking along
 +Y, and the trail runs left to right in front of it.

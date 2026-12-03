@@ -2,3 +2,4 @@
 shahnameh_landscape.blend
 *.blend1
 .DS_Store
+.venv/
