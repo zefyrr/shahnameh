@@ -24,6 +24,7 @@ from mathutils import Euler, Matrix, Vector, noise
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BLEND_PATH = os.path.join(ROOT, "shahnameh_landscape.blend")
 IMAGE_PATH = os.path.join(ROOT, "assets", "image.png")
+HORSE_PATH = os.path.join(ROOT, "assets", "Horse.glb")
 RENDER_DIR = os.path.join(ROOT, "renders")
 PREVIEW = "--preview" in sys.argv
 PAINTERLY = "--painterly" in sys.argv
@@ -31,6 +32,7 @@ KUWAHARA_SIZE = 7.0      # brush size in pixels at full resolution
 
 RNG = np.random.default_rng(7)
 FPS = 24
+HORSE_SCALE = 0.01       # Horse.glb is in centimetres; this makes it about 1.8 m to the ears
 FRAME_END = 480          # ride duration; path is ~90 m, so ~4.5 m/s (trot)
 ORBIT_END = 200          # frame at which Camera_Orbit arrives in front of the rider
 TRAIL_X = (-45.0, 45.0)  # extent of the rideable path
@@ -720,7 +722,7 @@ def build_foreground_oak(col, bark, leaf, cam_loc, cam_rot, tan_h, tan_v):
     add_object("ForegroundOak_Wood", cu, col)
 
 
-def build_rider_rig(col, proxy_mat):
+def build_rider_rig(col):
     xs = np.linspace(TRAIL_X[0], TRAIL_X[1], 19)
     cu = bpy.data.curves.new("RiderPath", "CURVE")
     cu.dimensions = "3D"
@@ -750,36 +752,31 @@ def build_rider_rig(col, proxy_mat):
     con.offset_factor = 1.0
     con.keyframe_insert("offset_factor", frame=FRAME_END)
 
-    # blocky stand-in at real horse-and-rider size, facing -Y
-    bm = bmesh.new()
-
-    def box(size, loc, rot_x=0.0):
-        m = Matrix.Translation(loc) @ Matrix.Rotation(rot_x, 4, "X") @ Matrix.Diagonal((*size, 1))
-        bmesh.ops.create_cube(bm, size=1.0, matrix=m)
-
-    box((0.55, 1.6, 0.6), (0, 0, 1.25))                       # barrel
-    for sx in (-0.2, 0.2):
-        for sy in (-0.65, 0.65):
-            box((0.12, 0.14, 0.95), (sx, sy, 0.475))          # legs
-    box((0.3, 0.75, 0.38), (0, -1.0, 1.75), math.radians(50))  # neck
-    box((0.22, 0.55, 0.26), (0, -1.45, 2.0), math.radians(-25))  # head
-    box((0.1, 0.1, 0.8), (0, 0.85, 1.1), math.radians(-15))   # tail
-    box((0.42, 0.26, 0.7), (0, 0.05, 1.9))                    # rider torso
-    box((0.22, 0.24, 0.26), (0, 0.03, 2.4))                   # rider head
-    for sx in (-0.34, 0.34):
-        box((0.14, 0.2, 0.75), (sx, -0.05, 1.3), math.radians(15))  # rider legs
-    me = bpy.data.meshes.new("HorseRider_PLACEHOLDER")
-    bm.to_mesh(me)
-    bm.free()
-    me.materials.append(proxy_mat)
-    proxy = add_object("HorseRider_PLACEHOLDER", me, col)
-    proxy.parent = anchor
-    proxy.color = (1.0, 0.45, 0.1, 1.0)
+    # the horse: a vertex-coloured mesh with a 1.5 s gallop stored as shape keys.
+    # It is modelled in centimetres and, once imported, faces -Y with its feet at z=0.
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=HORSE_PATH)
+    imported = [ob for ob in bpy.data.objects if ob not in before]
+    horse = next(ob for ob in imported if ob.type == "MESH")
+    for ob in imported:
+        for c in ob.users_collection:
+            c.objects.unlink(ob)
+        col.objects.link(ob)
+    horse.name = horse.data.name = "Horse"
+    horse.parent = anchor
+    horse.scale = (HORSE_SCALE,) * 3
+    # repeat the gallop for the whole ride
+    anim = horse.data.shape_keys.animation_data
+    for layer in anim.action.layers:
+        for strip in layer.strips:
+            for bag in strip.channelbags:
+                for fc in bag.fcurves:
+                    fc.modifiers.new("CYCLES")
 
     target = add_object("HorseRider_CameraTarget", None, col, (0, 0, 1.5))
     target.empty_display_size = 0.3
     target.parent = anchor
-    return anchor, proxy, target
+    return anchor, horse, target
 
 
 def build_orbit_camera(col, anchor, target):
@@ -932,7 +929,6 @@ def main():
     leaf_mat = leaf_material()
     core_mat = flat_material("OakFoliageCore", (0.03, 0.055, 0.012), haze)
     grass_mat = flat_material("DryGrass", (0.30, 0.27, 0.11), haze)
-    proxy_mat = flat_material("Placeholder", (1.0, 0.35, 0.05))
 
     # photo-match camera: 35 mm, 1.7 m eye height, pitched 5 degrees down
     cam_x = 2.0
@@ -956,7 +952,7 @@ def main():
     n_near, n_far = build_trees(c_trees, bark_mat, core_mat, foliage_mat, (cam_x, cam_y))
     build_tufts(new_collection("Grass"), grass_mat)
     build_foreground_oak(c_oak, bark_mat, leaf_mat, cam_loc, cam_euler.to_matrix(), tan_h, tan_v)
-    anchor, proxy, target = build_rider_rig(c_rider, proxy_mat)
+    anchor, horse, target = build_rider_rig(c_rider)
     build_world_and_sun(c_light)
 
     cam = bpy.data.cameras.new("Camera_PhotoMatch")
@@ -1007,7 +1003,7 @@ def main():
               f"forward {tuple(round(v, 2) for v in fwd)} ground_z {ground:.2f}")
     print(f"trees: {n_near} instanced, {n_far} merged; objects: {len(bpy.data.objects)}")
 
-    check_camera_path(scene, orbit_ob, target, [proxy])
+    check_camera_path(scene, orbit_ob, target, [horse])
 
     def render_stills(shots):
         os.makedirs(RENDER_DIR, exist_ok=True)
@@ -1037,7 +1033,6 @@ def main():
         render_stills(shots)
         kuwahara.mute = False
 
-    proxy.hide_render = True
     scene.frame_set(1)
     scene.render.filepath = "//renders/frame_"
     bpy.ops.wm.save_as_mainfile(filepath=BLEND_PATH, compress=True)

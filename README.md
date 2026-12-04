@@ -1,16 +1,14 @@
 # Shahnameh — Zagros mountainside scene
 
 A Blender scene built from a reference photo of an oak-covered mountainside, with a
-cleared trail, a rig point for an animated horse and rider, and a camera move that
-circles them from back to front.
+cleared trail, a galloping horse that follows it, and a camera move that circles the
+horse from back to front.
 
 | Reference photo | Scene, from the matching camera |
 | --- | --- |
 | ![Reference photo](assets/image.png) | ![Render from Camera_PhotoMatch](renders/preview_photo_match.png) |
 
-The orange block figure is a placeholder at real horse-and-rider size. It shows in
-these previews but is excluded from renders in the saved file. These two images are
-plain renders; the painterly versions are further down.
+These two images are plain renders; the painterly versions are further down.
 
 ## Files
 
@@ -19,13 +17,18 @@ plain renders; the painterly versions are further down.
 | `shahnameh_landscape.blend` | The scene. Needs Blender 5.3 or newer. Not stored in git: generate it with the script (see Building the scene). |
 | `scripts/build_landscape.py` | Generates the whole scene from scratch. |
 | `assets/image.png` | The reference photo. |
+| `assets/Horse.glb` | The horse: a low-poly, vertex-coloured mesh with a 1.5 s gallop stored as shape keys. |
 | `renders/` | Preview stills. The `painterly_*.png` files went through the Kuwahara filter; the rest are plain. |
 
-## Adding your horse and rider
+## The horse
 
-1. Import the animated horse and rider and place it at the world origin, facing −Y.
-2. Parent it to `HorseRider_Anchor`.
-3. Hide or delete `HorseRider_PLACEHOLDER`.
+The build script imports `assets/Horse.glb` as the object `Horse`, scales it from
+centimetres to metres (`HORSE_SCALE`, about 1.8 m to the ears) and parents it to
+`HorseRider_Anchor`, facing −Y. Its gallop repeats for the whole ride. There is no
+rider: to add one, place it at the world origin facing −Y and parent it to the anchor.
+
+The gallop and the travel speed are set separately, so the hooves are not matched to
+the ground and may appear to slide.
 
 The anchor travels along `RiderPath`, a 90 m curve that sits on the trail, over frames
 1–480 at 24 fps. That is about 4.5 m/s, a trot. To change the speed, move the two
@@ -114,7 +117,7 @@ With Blender, put the flags after a `--`, for example
 `orbit_contact_sheet.png` was assembled separately and is not produced by the script.
 
 The script overwrites `shahnameh_landscape.blend`, and git has no copy of it. Anything
-added by hand in Blender, including an imported horse, is lost on a rebuild. Once you
+added by hand in Blender is lost on a rebuild. Once you
 start editing, save your work under a different file name or stop rebuilding.
 
 Layout is in metres with Z up. The photo camera sits near the origin looking along
