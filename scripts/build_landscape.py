@@ -34,6 +34,9 @@ KUWAHARA_SIZE = 7.0      # brush size in pixels at full resolution
 RNG = np.random.default_rng(7)
 FPS = 24
 HORSE_SCALE = 0.01       # Horse.glb is in centimetres; this makes it about 1.8 m to the ears
+HORSE_CYCLE = 1.5        # seconds per gallop stride in Horse.glb
+SADDLE_POS = (0.0, 0.15, 1.38)   # lowest point of the standing horse's back, relative to HorseRider_Anchor
+SCABBARD_SIDE = -1       # -1 hangs the scabbard on the horse's right, the side the cameras pass; 1 on its left
 FRAME_END = 480          # ride duration; path is ~90 m, so ~4.5 m/s (trot)
 ORBIT_END = 200          # frame at which Camera_Orbit arrives in front of the rider
 TRAIL_X = (-45.0, 45.0)  # extent of the rideable path
@@ -725,6 +728,262 @@ def build_foreground_oak(col, bark, leaf, cam_loc, cam_rot, tan_h, tan_v):
     add_object("ForegroundOak_Wood", cu, col)
 
 
+# ---------------------------------------------------------- rider & tack ---
+# Everything here is modelled in the space of Rider_Mount: origin on the horse's
+# back where the saddle sits, -Y forward, Z up, metres.
+def spotted_material(name, stops, scale):
+    """Flat colour broken into cells; stops are (distance from cell centre, colour)."""
+    mat, n, l = new_material(name)
+    coord = n.new("ShaderNodeTexCoord")
+    vor = n.new("ShaderNodeTexVoronoi")
+    vor.inputs["Scale"].default_value = scale
+    l(coord.outputs["Object"], vor.inputs["Vector"])
+    ramp = n.new("ShaderNodeValToRGB")
+    ramp.color_ramp.interpolation = "CONSTANT"
+    e = ramp.color_ramp.elements
+    while len(e) < len(stops):
+        e.new(0.5)
+    for el, (pos, color) in zip(e, stops):
+        el.position, el.color = pos, (*color, 1)
+    l(vor.outputs["Distance"], ramp.inputs["Fac"])
+    bsdf = n.new("ShaderNodeBsdfPrincipled")
+    bsdf.inputs["Roughness"].default_value = 0.9
+    l(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+    out = n.new("ShaderNodeOutputMaterial")
+    l(bsdf.outputs[0], out.inputs["Surface"])
+    mat.diffuse_color = (*stops[-1][1], 1)
+    return mat
+
+
+def paint(made, slot):
+    """Give the faces of a bmesh.ops primitive a material slot."""
+    for f in {f for v in made["verts"] for f in v.link_faces}:
+        f.material_index = slot
+
+
+def loft(bm, rings, slot, closed=True):
+    """Skin a row of rings (closed loops, capped) or of open rows (a sheet)."""
+    vr = [[bm.verts.new(p) for p in ring] for ring in rings]
+    k = len(vr[0])
+    faces = []
+    for a, b in zip(vr, vr[1:]):
+        for i in range(k if closed else k - 1):
+            j = (i + 1) % k
+            faces.append(bm.faces.new((a[i], a[j], b[j], b[i])))
+    if closed:
+        faces += [bm.faces.new(vr[0][::-1]), bm.faces.new(vr[-1])]
+    for f in faces:
+        f.material_index = slot
+
+
+def limb(bm, pts, radii, slot, sides=6):
+    """Tapered tube through pts."""
+    pts = [Vector(p) for p in pts]
+    rings = []
+    for i, (p, r) in enumerate(zip(pts, radii)):
+        d = (pts[min(i + 1, len(pts) - 1)] - pts[max(i - 1, 0)]).normalized()
+        q = d.to_track_quat("Z", "Y")
+        rings.append([p + q @ Vector((r * math.cos(a), r * math.sin(a), 0))
+                      for a in np.linspace(0, 2 * math.pi, sides, endpoint=False)])
+    loft(bm, rings, slot)
+
+
+def ball(bm, center, radius, slot, squash=(1, 1, 1), subdivisions=2):
+    m = Matrix.Translation(center) @ Matrix.Diagonal((*squash, 1))
+    paint(bmesh.ops.create_icosphere(bm, subdivisions=subdivisions, radius=radius, matrix=m), slot)
+
+
+def cone(bm, base, tip, r_base, r_tip, slot, sides=8):
+    base, tip = Vector(base), Vector(tip)
+    m = Matrix.Translation((base + tip) / 2) @ (tip - base).to_track_quat("Z", "Y").to_matrix().to_4x4()
+    paint(bmesh.ops.create_cone(bm, cap_ends=True, segments=sides, radius1=r_base, radius2=r_tip,
+                                depth=(tip - base).length, matrix=m), slot)
+
+
+def finish_mesh(bm, name, mats, col, parent):
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    for m in mats:
+        me.materials.append(m)
+    ob = add_object(name, me, col)
+    ob.parent = parent
+    return ob
+
+
+def loop_action(action):
+    for layer in action.layers:
+        for strip in layer.strips:
+            for bag in strip.channelbags:
+                for fc in bag.fcurves:
+                    fc.modifiers.new("CYCLES")
+
+
+def build_mount(col, anchor, horse):
+    """Empty that rides the horse's back: it follows the rise, fall and pitch of the gallop."""
+    kb = horse.data.shape_keys.key_blocks
+    n = len(horse.data.vertices)
+
+    def coords(k):
+        a = np.empty(n * 3, dtype=np.float32)
+        k.data.foreach_get("co", a)
+        return a.reshape(n, 3).astype(float) * HORSE_SCALE
+
+    rest = coords(kb[0])
+    pos = np.array(SADDLE_POS)
+    back = (np.abs(rest[:, 1] - pos[1]) < 0.45) & (rest[:, 2] > pos[2] - 0.3)
+    ref = rest[back]
+    mount = add_object("Rider_Mount", None, col)
+    mount.empty_display_size = 0.3
+    mount.parent = anchor
+    bpy.context.preferences.edit.keyframe_new_interpolation_type = "LINEAR"
+    # the gallop shows pose i at frame i * step and blends linearly in between;
+    # fit the rigid motion of the back in each pose and key the mount to match
+    poses = list(kb[1:])
+    step = FPS * HORSE_CYCLE / len(poses)
+    for i, k in enumerate(poses + poses[:1]):
+        cur = coords(k)[back]
+        cr, cc = ref.mean(0), cur.mean(0)
+        u, _, vt = np.linalg.svd((ref - cr).T @ (cur - cc))
+        flip = np.sign(np.linalg.det(vt.T @ u.T))
+        rot = vt.T @ np.diag([1, 1, flip]) @ u.T
+        mount.location = rot @ (pos - cr) + cc
+        mount.rotation_euler = Matrix(rot.tolist()).to_euler()
+        mount.keyframe_insert("location", frame=i * step)
+        mount.keyframe_insert("rotation_euler", frame=i * step)
+    loop_action(mount.animation_data.action)
+    return mount
+
+
+def barrel_arc(y, grow, bottom):
+    """Cross-section of the horse's back and flanks at y, pushed out by `grow`."""
+    lift = 0.3 * (y - 0.05) ** 2          # the back rises towards the withers and the croup
+    half = [(0.0, grow), (0.11, grow - 0.005), (0.24 + 0.7 * grow, 0.7 * grow - 0.14),
+            (0.29 + grow, -0.25), (0.295 + grow, bottom)]
+    pts = [(-x, y, z + lift) for x, z in reversed(half[1:])] + [(x, y, z + lift) for x, z in half]
+    return pts
+
+
+def build_saddle(col, mount):
+    bm = bmesh.new()
+    TRIM, PANEL, SEAT, GOLD, TASSEL, GIRTH = range(6)
+    # saddle cloth: an orange border with a patterned blue panel laid over it
+    loft(bm, [barrel_arc(y, 0.02, -0.50) for y in np.linspace(-0.34, 0.52, 7)], TRIM, closed=False)
+    loft(bm, [barrel_arc(y, 0.03, -0.44) for y in np.linspace(-0.28, 0.46, 7)], PANEL, closed=False)
+    for sx in (-1, 1):
+        for y in (-0.32, -0.11, 0.10, 0.31, 0.50):
+            cone(bm, (sx * 0.315, y, -0.49), (sx * 0.32, y, -0.61), 0.008, 0.028, TASSEL, sides=5)
+    # girth
+    for y0, y1 in ((-0.13, -0.05),):
+        ring0, ring1 = [], []
+        for y, ring in ((y0, ring0), (y1, ring1)):
+            top = barrel_arc(y, 0.036, -0.52)
+            ring += top + [(0.22, y, -0.64), (0.0, y, -0.68), (-0.22, y, -0.64)]
+        loft(bm, [ring0, ring1], GIRTH)
+    # seat, rising to a pommel in front and a cantle behind
+    rings = []
+    for y, w, t in ((-0.27, 0.13, 0.19), (-0.19, 0.19, 0.09), (0.0, 0.22, 0.055),
+                    (0.17, 0.22, 0.09), (0.29, 0.17, 0.20)):
+        b = 0.04 + 0.3 * (y - 0.05) ** 2
+        rings.append([(-w, y, b - 0.16), (-0.75 * w, y, b + 0.55 * t), (0, y, b + t),
+                      (0.75 * w, y, b + 0.55 * t), (w, y, b - 0.16), (0.7 * w, y, b - 0.15),
+                      (0, y, b - 0.02), (-0.7 * w, y, b - 0.15)])
+    loft(bm, rings, SEAT)
+    ball(bm, (0, -0.275, 0.265), 0.035, GOLD, subdivisions=1)
+    mats = [flat_material("SaddleTrim", (0.80, 0.33, 0.05)),
+            spotted_material("SaddlePanel", [(0.0, (0.85, 0.55, 0.10)), (0.22, (0.02, 0.05, 0.32))], 24),
+            flat_material("SaddleSeat", (0.62, 0.07, 0.03), roughness=0.6),
+            flat_material("Gold", (0.80, 0.52, 0.10), roughness=0.45),
+            flat_material("Tassel", (0.65, 0.04, 0.03)),
+            flat_material("Girth", (0.02, 0.04, 0.22))]
+    return finish_mesh(bm, "Saddle", mats, col, mount)
+
+
+def build_scabbard(col, mount):
+    """A curved scabbard slung from the saddle behind the rider's leg, sword sheathed."""
+    bm = bmesh.new()
+    SHEATH, GOLD, GRIP = range(3)
+    s = SCABBARD_SIDE
+    line = [Vector((s * 0.385, 0.10, 0.04)), Vector((s * 0.39, 0.32, -0.12)),
+            Vector((s * 0.39, 0.55, -0.25)), Vector((s * 0.385, 0.78, -0.33))]
+    limb(bm, line, (0.036, 0.033, 0.028, 0.02), SHEATH)
+    d = (line[0] - line[1]).normalized()                 # points out of the mouth
+    limb(bm, (line[0] - d * 0.07, line[0] + d * 0.005), (0.042, 0.042), GOLD)          # locket
+    mid = line[1].lerp(line[2], 0.5)
+    back = (line[2] - line[1]).normalized()
+    limb(bm, (mid - back * 0.025, mid + back * 0.025), (0.036, 0.035), GOLD)          # band
+    limb(bm, (line[3] - (line[3] - line[2]).normalized() * 0.09, line[3] + (line[3] - line[2]).normalized() * 0.01),
+         (0.027, 0.02), GOLD)                                                         # chape
+    across = d.cross(Vector((1, 0, 0))).normalized()
+    guard = line[0] + d * 0.02
+    limb(bm, (guard - across * 0.09, guard + across * 0.09), (0.014, 0.014), GOLD)    # crossguard
+    limb(bm, (guard, guard + d * 0.14), (0.02, 0.018), GRIP)
+    ball(bm, guard + d * 0.16, 0.03, GOLD, subdivisions=1)
+    # two straps up to the saddle
+    for p in (line[0] - d * 0.04, mid):
+        limb(bm, (p, Vector((s * 0.27, p.y - 0.06, p.z + 0.17))), (0.009, 0.009), GOLD, sides=4)
+    mats = [flat_material("Scabbard", (0.02, 0.04, 0.22), roughness=0.6),
+            flat_material("ScabbardGold", (0.80, 0.52, 0.10), roughness=0.45),
+            flat_material("SwordGrip", (0.65, 0.04, 0.03), roughness=0.6)]
+    return finish_mesh(bm, "Scabbard", mats, col, mount)
+
+
+def build_rider(col, mount):
+    """Seated rider after the reference painting: pointed gold helmet, black beard,
+    dark tunic, red boots and a leopard skin over the shoulders."""
+    bm = bmesh.new()
+    TUNIC, SKIN, BEARD, GOLD, RED, PELT, BLUE = range(7)
+
+    def oval(y, z, w, d, k=8):
+        return [(0.5 * w * math.cos(a), y + 0.5 * d * math.sin(a), z)
+                for a in np.linspace(0, 2 * math.pi, k, endpoint=False)]
+
+    # torso, leaning a little into the ride
+    loft(bm, [oval(0.07, 0.07, 0.34, 0.27), oval(0.05, 0.30, 0.30, 0.21), oval(0.02, 0.52, 0.40, 0.24),
+              oval(0.00, 0.65, 0.42, 0.20), oval(0.00, 0.70, 0.16, 0.14)], TUNIC)
+    loft(bm, [oval(0.05, 0.27, 0.325, 0.235), oval(0.05, 0.34, 0.325, 0.235)], GOLD)   # sash
+    loft(bm, [oval(-0.005, 0.69, 0.11, 0.11, 6), oval(-0.015, 0.78, 0.10, 0.10, 6)], SKIN)
+    # head, beard, helmet
+    head = Vector((0, -0.025, 0.865))
+    ball(bm, head, 0.105, SKIN, squash=(0.9, 1.0, 1.1))
+    cone(bm, head + Vector((0, -0.055, -0.03)), head + Vector((0, -0.10, -0.24)), 0.085, 0.015, BEARD, sides=6)
+    cone(bm, head + Vector((0, 0, 0.035)), head + Vector((0, 0, 0.25)), 0.122, 0.012, GOLD, sides=10)
+    cone(bm, head + Vector((0, 0, 0.02)), head + Vector((0, 0, 0.065)), 0.127, 0.118, BLUE, sides=10)
+    cone(bm, head + Vector((0, 0, 0.24)), head + Vector((0, 0, 0.36)), 0.012, 0.003, GOLD, sides=5)
+    ball(bm, head + Vector((0, 0, 0.26)), 0.022, RED, subdivisions=1)
+    for sx in (-1, 1):
+        # arms: hands held low in front, over the pommel
+        shoulder, elbow, wrist = (Vector((sx * 0.22, 0.0, 0.61)), Vector((sx * 0.28, -0.08, 0.35)),
+                                  Vector((sx * 0.10, -0.29, 0.29)))
+        limb(bm, (shoulder, elbow, wrist), (0.065, 0.052, 0.04), TUNIC)
+        limb(bm, (shoulder.lerp(elbow, 0.35), shoulder.lerp(elbow, 0.6)), (0.068, 0.064), GOLD)   # armband
+        ball(bm, wrist + Vector((-sx * 0.02, -0.03, 0)), 0.045, SKIN, subdivisions=1)
+        # legs: thigh along the saddle, shin down the horse's flank
+        hip, knee, ankle = (Vector((sx * 0.12, 0.05, 0.11)), Vector((sx * 0.34, -0.26, -0.10)),
+                            Vector((sx * 0.37, -0.16, -0.56)))
+        limb(bm, (hip, knee, ankle), (0.10, 0.078, 0.055), TUNIC)
+        limb(bm, (knee.lerp(ankle, 0.5), ankle), (0.068, 0.062), RED)                              # boot
+        limb(bm, (ankle + Vector((0, 0.04, -0.01)), ankle + Vector((sx * 0.01, -0.22, -0.06))), (0.06, 0.035), RED)
+    # leopard skin: over the shoulders, down the back, spread across the horse's croup
+    rows = []
+    for z, half_w, y, depth, wrap in ((0.71, 0.25, -0.01, 0.14, 125), (0.52, 0.28, 0.03, 0.20, 105),
+                                      (0.28, 0.31, 0.10, 0.27, 95), (0.14, 0.35, 0.22, 0.36, 90),
+                                      (0.11, 0.38, 0.32, 0.44, 85)):
+        rows.append([(half_w * math.sin(a), y + depth * math.cos(a), z)
+                     for a in np.radians(np.linspace(-wrap, wrap, 11))])
+    loft(bm, rows, PELT, closed=False)
+    mats = [flat_material("RiderTunic", (0.015, 0.02, 0.06)),
+            flat_material("RiderSkin", (0.50, 0.29, 0.17)),
+            flat_material("RiderBeard", (0.008, 0.008, 0.008)),
+            flat_material("RiderGold", (0.80, 0.52, 0.10), roughness=0.45),
+            flat_material("RiderRed", (0.65, 0.04, 0.03)),
+            spotted_material("LeopardSkin", [(0.0, (0.45, 0.22, 0.05)), (0.13, (0.01, 0.008, 0.005)),
+                                             (0.30, (0.78, 0.50, 0.17))], 15),
+            flat_material("RiderBlue", (0.02, 0.05, 0.32))]
+    return finish_mesh(bm, "Rider", mats, col, mount)
+
+
 def build_rider_rig(col):
     xs = np.linspace(TRAIL_X[0], TRAIL_X[1], 19)
     cu = bpy.data.curves.new("RiderPath", "CURVE")
@@ -769,17 +1028,15 @@ def build_rider_rig(col):
     horse.parent = anchor
     horse.scale = (HORSE_SCALE,) * 3
     # repeat the gallop for the whole ride
-    anim = horse.data.shape_keys.animation_data
-    for layer in anim.action.layers:
-        for strip in layer.strips:
-            for bag in strip.channelbags:
-                for fc in bag.fcurves:
-                    fc.modifiers.new("CYCLES")
+    loop_action(horse.data.shape_keys.animation_data.action)
+
+    mount = build_mount(col, anchor, horse)
+    figures = [horse, build_saddle(col, mount), build_scabbard(col, mount), build_rider(col, mount)]
 
     target = add_object("HorseRider_CameraTarget", None, col, (0, 0, 1.5))
     target.empty_display_size = 0.3
     target.parent = anchor
-    return anchor, horse, target
+    return anchor, figures, target
 
 
 def build_orbit_camera(col, anchor, target):
@@ -948,7 +1205,7 @@ def main():
     n_near, n_far = build_trees(c_trees, bark_mat, core_mat, foliage_mat, (cam_x, cam_y))
     build_tufts(new_collection("Grass"), grass_mat)
     build_foreground_oak(c_oak, bark_mat, leaf_mat, cam_loc, cam_euler.to_matrix(), tan_h, tan_v)
-    anchor, horse, target = build_rider_rig(c_rider)
+    anchor, figures, target = build_rider_rig(c_rider)
     build_world()
 
     cam = bpy.data.cameras.new("Camera_PhotoMatch")
@@ -999,7 +1256,7 @@ def main():
               f"forward {tuple(round(v, 2) for v in fwd)} ground_z {ground:.2f}")
     print(f"trees: {n_near} instanced, {n_far} merged; objects: {len(bpy.data.objects)}")
 
-    check_camera_path(scene, orbit_ob, target, [horse])
+    check_camera_path(scene, orbit_ob, target, figures)
 
     def render_stills(shots):
         os.makedirs(RENDER_DIR, exist_ok=True)
