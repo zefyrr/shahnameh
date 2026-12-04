@@ -25,6 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BLEND_PATH = os.path.join(ROOT, "shahnameh_landscape.blend")
 IMAGE_PATH = os.path.join(ROOT, "assets", "image.png")
 HORSE_PATH = os.path.join(ROOT, "assets", "Horse.glb")
+HDRI_PATH = os.path.join(ROOT, "assets", "kloofendal_48d_partly_cloudy_4k.exr")
 RENDER_DIR = os.path.join(ROOT, "renders")
 PREVIEW = "--preview" in sys.argv
 PAINTERLY = "--painterly" in sys.argv
@@ -39,7 +40,9 @@ TRAIL_X = (-45.0, 45.0)  # extent of the rideable path
 TRAIL_HALF_WIDTH = 2.3   # kept free of rocks and trees
 HAZE_COLOR = (0.70, 0.78, 0.88)
 HAZE_TINT = (0.56, 0.66, 0.82)
-SUN_DIR = Vector((0.75, -0.25, -0.42)).normalized()  # direction light travels
+SUN_HEADING = math.atan2(0.25, -0.75)  # compass direction of the sun, as an angle from +X about Z
+HDRI_SUN_U = 0.5995      # where the sun sits across the HDRI's width (0-1); it is 48 degrees up
+HDRI_STRENGTH = 1.0
 
 
 # ----------------------------------------------------------------- noise ---
@@ -864,9 +867,10 @@ def build_painterly_compositor(scene):
     return kuw
 
 
-def build_world_and_sun(col):
+def build_world():
+    """Light the scene with the HDRI alone: it supplies the sky, the clouds and the sun."""
     scene = bpy.context.scene
-    world = bpy.data.worlds.new("HazySky")
+    world = bpy.data.worlds.new("KloofendalSky")
     scene.world = world
     try:
         world.use_nodes = True
@@ -876,40 +880,33 @@ def build_world_and_sun(col):
     nt.nodes.clear()
     n, l = nt.nodes, nt.links.new
     coord = n.new("ShaderNodeTexCoord")
+    mapping = n.new("ShaderNodeMapping")
+    # Turn the sky about Z so its sun lies on SUN_HEADING. The mapping rotates the
+    # lookup direction, so the picture turns the opposite way.
+    hdri_heading = (0.5 - HDRI_SUN_U) * 2 * math.pi
+    mapping.inputs["Rotation"].default_value = (0, 0, hdri_heading - SUN_HEADING)
+    l(coord.outputs["Generated"], mapping.inputs["Vector"])
+    env = n.new("ShaderNodeTexEnvironment")
+    env.image = bpy.data.images.load(HDRI_PATH)
+    l(mapping.outputs["Vector"], env.inputs["Vector"])
+    bg = n.new("ShaderNodeBackground")
+    bg.inputs["Strength"].default_value = HDRI_STRENGTH
+    # The HDRI's own ground and treeline would show past the edge of the terrain,
+    # so fade to the haze colour from 5 degrees above the horizon downwards.
     sep = n.new("ShaderNodeSeparateXYZ")
     l(coord.outputs["Generated"], sep.inputs[0])
-    ramp = n.new("ShaderNodeValToRGB")
-    e = ramp.color_ramp.elements
-    e[0].position, e[0].color = 0.0, (*HAZE_COLOR, 1)
-    e[1].position, e[1].color = 0.55, (0.20, 0.40, 0.78, 1)
-    mid = e.new(0.16)
-    mid.color = (0.42, 0.60, 0.86, 1)
-    l(sep.outputs["Z"], ramp.inputs["Fac"])
-    dot = n.new("ShaderNodeVectorMath"); dot.operation = "DOT_PRODUCT"
-    dot.inputs[1].default_value = tuple(-SUN_DIR)
-    l(coord.outputs["Generated"], dot.inputs[0])
-    clampn = n.new("ShaderNodeMath"); clampn.operation = "MAXIMUM"
-    clampn.inputs[1].default_value = 0.0
-    l(dot.outputs["Value"], clampn.inputs[0])
-    powr = n.new("ShaderNodeMath"); powr.operation = "POWER"
-    powr.inputs[1].default_value = 14.0
-    l(clampn.outputs[0], powr.inputs[0])
-    glow = n.new("ShaderNodeMixRGB"); glow.blend_type = "ADD"
-    glow.inputs["Color2"].default_value = (0.5, 0.45, 0.35, 1)
-    l(powr.outputs[0], glow.inputs["Fac"])
-    l(ramp.outputs["Color"], glow.inputs["Color1"])
-    bg = n.new("ShaderNodeBackground")
-    bg.inputs["Strength"].default_value = 0.7
-    l(glow.outputs["Color"], bg.inputs["Color"])
+    fade = n.new("ShaderNodeMapRange")
+    fade.interpolation_type = "SMOOTHSTEP"
+    fade.inputs["From Min"].default_value = 0.0
+    fade.inputs["From Max"].default_value = 0.09
+    l(sep.outputs["Z"], fade.inputs["Value"])
+    mix = n.new("ShaderNodeMixRGB")
+    mix.inputs["Color1"].default_value = (*(0.7 * c for c in HAZE_COLOR), 1)
+    l(fade.outputs["Result"], mix.inputs["Fac"])
+    l(env.outputs["Color"], mix.inputs["Color2"])
+    l(mix.outputs["Color"], bg.inputs["Color"])
     out = n.new("ShaderNodeOutputWorld")
     l(bg.outputs[0], out.inputs["Surface"])
-
-    sun = bpy.data.lights.new("Sun", "SUN")
-    sun.energy = 2.5
-    sun.color = (1.0, 0.93, 0.80)
-    sun.angle = math.radians(1.5)
-    ob = add_object("Sun", sun, col, (-40, 20, 40))
-    ob.rotation_euler = SUN_DIR.to_track_quat("-Z", "Y").to_euler()
 
 
 def main():
@@ -944,7 +941,6 @@ def main():
     c_oak = new_collection("ForegroundOak")
     c_rider = new_collection("HorseRider")
     c_cam = new_collection("Cameras")
-    c_light = new_collection("Lighting")
 
     build_near_terrain(c_terrain, terrain_mat)
     build_far_terrain(c_terrain, terrain_mat)
@@ -953,7 +949,7 @@ def main():
     build_tufts(new_collection("Grass"), grass_mat)
     build_foreground_oak(c_oak, bark_mat, leaf_mat, cam_loc, cam_euler.to_matrix(), tan_h, tan_v)
     anchor, horse, target = build_rider_rig(c_rider)
-    build_world_and_sun(c_light)
+    build_world()
 
     cam = bpy.data.cameras.new("Camera_PhotoMatch")
     cam.lens, cam.sensor_width = 35.0, 36.0

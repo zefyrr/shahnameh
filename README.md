@@ -17,6 +17,7 @@ These two images are plain renders; the painterly versions are further down.
 | `shahnameh_landscape.blend` | The scene. Needs Blender 5.3 or newer. Not stored in git: generate it with the script (see Building the scene). |
 | `scripts/build_landscape.py` | Generates the whole scene from scratch. |
 | `assets/image.png` | The reference photo. |
+| `assets/kloofendal_48d_partly_cloudy_4k.exr` | The sky and sunlight (22 MB). |
 | `assets/Horse.glb` | The horse: a low-poly, vertex-coloured mesh with a 1.5 s gallop stored as shape keys. |
 | `renders/` | Preview stills. The `painterly_*.png` files went through the Kuwahara filter; the rest are plain. |
 
@@ -36,6 +37,23 @@ keyframes on the anchor's Follow Path constraint (`Offset Factor`), or change th
 scene's end frame and the last keyframe together.
 
 The trail is about 4.6 m wide and is kept free of rocks, trees and grass.
+
+## Sky and light
+
+The sky, clouds and sunlight all come from one HDRI,
+`assets/kloofendal_48d_partly_cloudy_4k.exr`
+([Kloofendal 48d Partly Cloudy](https://polyhaven.com/a/kloofendal_48d_partly_cloudy)
+from Poly Haven, CC0). There is no separate sun lamp. Three settings at the top of the
+build script control it:
+
+- `SUN_HEADING` turns the sky so its sun comes from the chosen compass direction. The
+  sun's height is fixed by the HDRI at 48° above the horizon.
+- `HDRI_STRENGTH` sets the overall brightness.
+- `HDRI_PATH` is the file. The 4k version is soft when it fills the frame; Poly Haven
+  has 8k (84 MB) and 16k versions if the clouds need to be sharper.
+
+From 5° above the horizon downwards the HDRI fades to a flat haze colour, so its own
+ground and treeline do not show past the edge of the terrain.
 
 ## Cameras
 
@@ -125,7 +143,7 @@ Layout is in metres with Z up. The photo camera sits near the origin looking alo
 
 ## Limits
 
-- The look is stylised and procedural. There are no image textures, and the ground
+- The look is stylised and procedural. Apart from the sky there are no image textures, and the ground
   and cliffs are plain up close.
 - The render engine is set to Cycles. EEVEE has not been tested.
 - The scene has only been checked through headless renders, not opened in the
