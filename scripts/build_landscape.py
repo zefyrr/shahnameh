@@ -930,10 +930,10 @@ def build_scabbard(col, mount):
 
 
 def build_rider(col, mount):
-    """Seated rider after the reference painting: pointed gold helmet, black beard,
-    dark tunic, red boots and a leopard skin over the shoulders."""
+    """Seated rider after the reference painting: black hair and beard, dark tunic,
+    red boots and a leopard skin over the shoulders, wearing the crown from crown.png."""
     bm = bmesh.new()
-    TUNIC, SKIN, BEARD, GOLD, RED, PELT, BLUE = range(7)
+    TUNIC, SKIN, BEARD, GOLD, RED, PELT = range(6)
 
     def oval(y, z, w, d, k=8):
         return [(0.5 * w * math.cos(a), y + 0.5 * d * math.sin(a), z)
@@ -948,10 +948,14 @@ def build_rider(col, mount):
     head = Vector((0, -0.025, 0.865))
     ball(bm, head, 0.105, SKIN, squash=(0.9, 1.0, 1.1))
     cone(bm, head + Vector((0, -0.055, -0.03)), head + Vector((0, -0.10, -0.24)), 0.085, 0.015, BEARD, sides=6)
-    cone(bm, head + Vector((0, 0, 0.035)), head + Vector((0, 0, 0.25)), 0.122, 0.012, GOLD, sides=10)
-    cone(bm, head + Vector((0, 0, 0.02)), head + Vector((0, 0, 0.065)), 0.127, 0.118, BLUE, sides=10)
-    cone(bm, head + Vector((0, 0, 0.24)), head + Vector((0, 0, 0.36)), 0.012, 0.003, GOLD, sides=5)
-    ball(bm, head + Vector((0, 0, 0.26)), 0.022, RED, subdivisions=1)
+    ball(bm, head + Vector((0, 0.03, 0.005)), 0.107, BEARD, squash=(0.95, 1.0, 1.1))     # hair
+    # crown after assets/crown.png: a plain gold band with round-tipped points
+    cone(bm, head + Vector((0, 0, 0.035)), head + Vector((0, 0, 0.105)), 0.113, 0.126, GOLD, sides=16)
+    for a in np.linspace(0, 2 * math.pi, 8, endpoint=False):
+        out = Vector((math.sin(a), -math.cos(a), 0))
+        foot, tip = head + out * 0.106 + Vector((0, 0, 0.09)), head + out * 0.118 + Vector((0, 0, 0.175))
+        limb(bm, (foot, tip), (0.024, 0.021), GOLD)
+        ball(bm, tip, 0.023, GOLD, subdivisions=1)
     for sx in (-1, 1):
         # arms: hands held low in front, over the pommel
         shoulder, elbow, wrist = (Vector((sx * 0.22, 0.0, 0.61)), Vector((sx * 0.28, -0.08, 0.35)),
@@ -979,8 +983,7 @@ def build_rider(col, mount):
             flat_material("RiderGold", (0.80, 0.52, 0.10), roughness=0.45),
             flat_material("RiderRed", (0.65, 0.04, 0.03)),
             spotted_material("LeopardSkin", [(0.0, (0.45, 0.22, 0.05)), (0.13, (0.01, 0.008, 0.005)),
-                                             (0.30, (0.78, 0.50, 0.17))], 15),
-            flat_material("RiderBlue", (0.02, 0.05, 0.32))]
+                                             (0.30, (0.78, 0.50, 0.17))], 15)]
     return finish_mesh(bm, "Rider", mats, col, mount)
 
 
@@ -1166,6 +1169,29 @@ def build_world():
     l(bg.outputs[0], out.inputs["Surface"])
 
 
+def use_gpu(scene):
+    """Render on the GPU if Cycles finds one (Metal on a Mac); otherwise stay on the CPU.
+
+    The build starts from factory settings, so the backend has to be chosen here.
+    Nothing is written to the user's Blender preferences.
+    """
+    prefs = bpy.context.preferences.addons["cycles"].preferences
+    for backend in ("METAL", "OPTIX", "CUDA", "HIP", "ONEAPI"):
+        try:
+            prefs.compute_device_type = backend
+        except TypeError:        # backend not built into this Blender
+            continue
+        prefs.get_devices()
+        gpus = [d for d in prefs.devices if d.type == backend]
+        if gpus:
+            for d in prefs.devices:
+                d.use = d.type == backend
+            scene.cycles.device = "GPU"
+            return f"{gpus[0].name} via {backend}"
+    scene.cycles.device = "CPU"
+    return "CPU"
+
+
 def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
@@ -1237,6 +1263,7 @@ def main():
     kuwahara = build_painterly_compositor(scene)
 
     scene.render.engine = "CYCLES"
+    print("rendering on", use_gpu(scene))
     scene.cycles.samples = 96
     scene.cycles.use_denoising = True
     scene.view_settings.view_transform = "AgX"
